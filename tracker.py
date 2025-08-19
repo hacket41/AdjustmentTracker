@@ -1,64 +1,102 @@
+import difflib
+import hashlib
+import json
 import os
-import shutil
-import time
+from datetime import datetime
 
-"""
-Commit history: LinkedList
-Undo/Redo": Stack
-Commit-Lookup: Hashing
-"""
+from docx import Document
+
+REPO_DIR = ".docxgit"
+COMMITS_FILE = os.path.join(REPO_DIR, "commits.json")
 
 
-class MiniGit:
-    def __init__(self, storage_dir="storage"):
-        self.storage_dir = storage_dir
-        self.commits = []
-        self.undo_stack = []
-        self.redo_stack = []
-        os.makedirs(storage_dir, exist_ok=True)
+class Commit:
+    def __init__(self, cid, message, timestamp, parent, content, diff):
+        self.cid = cid
+        self.message = message
+        self.timestamp = timestamp
+        self.parent = parent
+        self.content = content
+        self.diff = diff
 
-    def init(self, filename):
-        """Starting of file tracking"""
+    def to_dict(self):
+        return {
+            "message": self.message,
+            "timestamp": self.timestamp,
+            "parent": self.parent,
+            "context": self.content,
+            "diff": self.diff,
+        }
 
-        if not os.path.exists(filename):
-            print("File not found")
-            return
-        self.filename = filename
-        print(f"Tracking started for {filename}")
-
-    def commit(self, message):
-        """Save snapshot of file"""
-        if not hasattr(self, "filename"):
-            print("No file is present in the working directory")
-            return
-
-        commit_id = str(int(time.time()))
-        commit_path = os.path.join(self.storage_dir, commit_id + ".txt")
-        shutil.copy2(self.filename, commit_path)
-
-        self.commits.append((commit_id, message, commit_path))
-        self.undo_stack.append(commit_id)
-        self.redo_stack.clear()  # new commit disable redo
-        print(f"Committed: {message}")
-
-    def log(self):
-        """Show commit history"""
-        for cid, msg, _ in reversed(self.commits):
-            print(f"[{cid}] {msg}")
-
-    def undo(self):
-        if not self.undo_stack:
-            print("Nothing to undo")
-            return
-        commit_id = self.undo_stack.pop()
-        self.redo_stack.append(commit_id)
-        print(f"Redo -> {commit_id}")
+    @staticmethod
+    def from_dict(cid, data):
+        return Commit(
+            cid,
+            data["message"],
+            data["timestamp"],
+            data["parent"],
+            data["context"],
+            data["diff"],
+        )
 
 
-# USAGE MAIN COMPILATION:
+class Repository:
+    def __init__(self):
+        self.commits = self._load_commits()
 
-if __name__ == "__main__":
-    git = MiniGit()
-    git.init("tracked_files/notes.txt")
-    git.commit("Initial commit")
-    git.log()
+    def _hash(self, text):
+        return hashlib.sha1(text.encode()).hexdigest()[:8]
+
+    def _load_commits(self):
+        if not os.path.exists(COMMITS_FILE):
+            return {}
+        with open(COMMITS_FILE, "r") as f:
+            data = json.load(f)
+            return {cid: Commit.from_dict(cid, c) for cid, c in data.items()}
+
+    def _save_commits(self):
+        with open(COMMITS_FILE, "w") as f:
+            json.dump(
+                {cid: c.to_dict() for cid, c in self.commits.items()}, f, indent=4
+            )
+
+    def init_repo(self):
+        if not os.path.exists(REPO_DIR):
+            os.makedirs(REPO_DIR)
+            self._save_commits()
+            return "Initialized empty DocxGit repository"
+        return "Repository already exists"
+
+    def _read_docx(self, path, text):
+        doc = Document(path)
+        return "\n".join([p.text for p in doc.paragraphs])
+
+    def _write_docx(self, path, text):
+        doc = Document()
+        for line in text.split("\n"):
+            doc.add_paragraph(line)
+        doc.save(path)
+
+    def commit(self, file_path, message):
+        if not os.path.exists(file_path):
+            return "File not found!"
+
+        content = self._read_docx(file_path)
+        parent = None
+        diff = content.splitlines()
+
+        if self.commits:
+            last_commit = list(self.commits.keys())[-1]
+            parent = last_commit
+            old_content = self.commits[last_commit].content
+            diff = list(
+                difflib.unified_diff(
+                    old_content.splitlines(), content.splitlines(), lineterm=""
+                )
+            )
+
+        cid = self._hash(content + message + str(datetime.now()))
+        new_commit = Commit(cid, message, str(datetime.now()), parent, content, diff)
+        self.commits[cid] = new_commit
+        self._save_commits()
+        return f"[{cid}] {message}"
