@@ -1,3 +1,4 @@
+import curses
 import difflib
 import hashlib
 import json
@@ -10,6 +11,7 @@ REPO_DIR = ".docxgit"
 COMMITS_FILE = os.path.join(REPO_DIR, "commits.json")
 
 
+# ------------------ Models ------------------
 class Commit:
     def __init__(self, cid, message, timestamp, parent, content, diff):
         self.cid = cid
@@ -24,7 +26,7 @@ class Commit:
             "message": self.message,
             "timestamp": self.timestamp,
             "parent": self.parent,
-            "context": self.content,
+            "content": self.content,
             "diff": self.diff,
         }
 
@@ -35,11 +37,12 @@ class Commit:
             data["message"],
             data["timestamp"],
             data["parent"],
-            data["context"],
+            data["content"],
             data["diff"],
         )
 
 
+# ------------------ Repository ------------------
 class Repository:
     def __init__(self):
         self.commits = self._load_commits()
@@ -67,7 +70,7 @@ class Repository:
             return "Initialized empty DocxGit repository"
         return "Repository already exists"
 
-    def _read_docx(self, path, text):
+    def _read_docx(self, path):
         doc = Document(path)
         return "\n".join([p.text for p in doc.paragraphs])
 
@@ -100,3 +103,101 @@ class Repository:
         self.commits[cid] = new_commit
         self._save_commits()
         return f"[{cid}] {message}"
+
+    def ascii_log(self):
+        if not self.commits:
+            return "No commits yet."
+
+        order = []
+        latest = list(self.commits.keys())[-1]
+        while latest:
+            order.append(latest)
+            latest = self.commits[latest].parent
+
+        out = []
+        for i, cid in enumerate(order):
+            c = self.commits[cid]
+            out.append(f"* {cid} ({c.message})")
+            if i < len(order) - 1:
+                out.append("  |")
+        return "\n".join(out)
+
+    def checkout(self, commit_id, file_path):
+        if commit_id not in self.commits:
+            return "Commit not found"
+        self._write_docx(file_path, self.commits[commit_id].content)
+        return f"Restored {file_path} to commit {commit_id}"
+
+
+# ------------------ App (UI Layer) ------------------
+class DocxGitApp:
+    def __init__(self):
+        self.repo = Repository()
+        self.options = [
+            "Init Repo",
+            "Commit File",
+            "View Log",
+            "Checkout Version",
+            "Exit",
+        ]
+
+    def run(self, stdscr):
+        curses.curs_set(0)
+        option = 0
+
+        while True:
+            stdscr.clear()
+            stdscr.addstr(0, 2, "📄 DocxGit - Mini Git for DOCX", curses.A_BOLD)
+            stdscr.addstr(2, 2, "Use ↑/↓ to navigate, Enter to select")
+
+            for i, text in enumerate(self.options):
+                if i == option:
+                    stdscr.addstr(4 + i, 4, f"> {text}", curses.A_REVERSE)
+                else:
+                    stdscr.addstr(4 + i, 4, f"  {text}")
+
+            k = stdscr.getch()
+
+            if k == curses.KEY_UP:
+                option = (option - 1) % len(self.options)
+            elif k == curses.KEY_DOWN:
+                option = (option + 1) % len(self.options)
+            elif k == curses.KEY_ENTER or k in [10, 13]:
+                stdscr.clear()
+                choice = self.options[option]
+                if choice == "Init Repo":
+                    msg = self.repo.init_repo()
+                    stdscr.addstr(2, 2, msg)
+                elif choice == "Commit File":
+                    curses.echo()
+                    stdscr.addstr(2, 2, "Enter file path: ")
+                    fpath = stdscr.getstr(2, 20, 60).decode()
+                    stdscr.addstr(3, 2, "Enter commit message: ")
+                    msg = stdscr.getstr(3, 25, 60).decode()
+                    curses.noecho()
+                    out = self.repo.commit(fpath, msg)
+                    stdscr.addstr(5, 2, out)
+                elif choice == "View Log":
+                    log_text = self.repo.ascii_log()
+                    stdscr.addstr(2, 2, log_text)
+                elif choice == "Checkout Version":
+                    curses.echo()
+                    stdscr.addstr(2, 2, "Enter commit ID: ")
+                    cid = stdscr.getstr(2, 20, 20).decode()
+                    stdscr.addstr(3, 2, "Enter file path to restore: ")
+                    fpath = stdscr.getstr(3, 30, 60).decode()
+                    curses.noecho()
+                    out = self.repo.checkout(cid, fpath)
+                    stdscr.addstr(5, 2, out)
+                elif choice == "Exit":
+                    break
+
+                stdscr.addstr(10, 2, "Press any key to return to menu...")
+                stdscr.getch()
+
+            stdscr.refresh()
+
+
+# ------------------ Main ------------------
+if __name__ == "__main__":
+    curses.wrapper(DocxGitApp().run)
